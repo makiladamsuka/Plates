@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { supabase } from './supabase';
 import { api } from '../services/api';
 import { queryClient } from './queryClient';
+import { getHiddenBillIds, hideBillForUser, syncHiddenBillsFromUserMetadata } from './hiddenBills';
 
 export interface DataContextType {
   bills: any[];
@@ -20,6 +21,7 @@ export interface DataContextType {
   fetchFriends: (uid?: string) => Promise<void>;
   fetchPendingFriends: (uid?: string) => Promise<void>;
   refreshAll: (uid?: string) => Promise<void>;
+  removeBillFromView: (billId: string) => void;
 }
 
 const DataContext = createContext<DataContextType | undefined>(undefined);
@@ -35,12 +37,13 @@ export function useData() {
 // Data fetcher helpers
 async function fetchBillsFromSource(uid: string): Promise<any[]> {
   if (!uid) return [];
+  const hiddenIds = getHiddenBillIds(uid);
 
   // Try API first
   try {
     const data = await api.getBills(uid);
     if (data && Array.isArray(data)) {
-      return data;
+      return data.filter((b: any) => !hiddenIds.includes(b.id));
     }
   } catch (e) {
     console.warn('API getBills failed, falling back to direct Supabase:', e);
@@ -57,7 +60,7 @@ async function fetchBillsFromSource(uid: string): Promise<any[]> {
     const myBills = rawBills.filter((b: any) => {
       const isCreator = b.creator_id === uid;
       const isParticipant = (b.participants || []).some((p: any) => p.friend_id === uid || p.friendId === uid);
-      return isCreator || isParticipant;
+      return (isCreator || isParticipant) && !hiddenIds.includes(b.id);
     });
 
     const allFriendIds = new Set<string>();
@@ -179,6 +182,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
       const uid = session?.user?.id || '';
+      if (session?.user?.id && session.user.user_metadata?.hidden_bill_ids) {
+        syncHiddenBillsFromUserMetadata(session.user.id, session.user.user_metadata.hidden_bill_ids);
+      }
       if (uid && uid !== userId) {
         setUserId(uid);
         try {
@@ -190,6 +196,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if ((event === 'SIGNED_IN' || event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED') && session?.user) {
         setUserId(session.user.id);
+        if (session.user.user_metadata?.hidden_bill_ids) {
+          syncHiddenBillsFromUserMetadata(session.user.id, session.user.user_metadata.hidden_bill_ids);
+        }
         try {
           localStorage.setItem('plates_cached_uid', session.user.id);
         } catch {}
@@ -234,7 +243,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
     initialData: () => {
       try {
         const saved = localStorage.getItem('plates_cached_bills');
-        return saved ? JSON.parse(saved) : undefined;
+        if (!saved) return undefined;
+        const parsed = JSON.parse(saved);
+        if (!Array.isArray(parsed)) return undefined;
+        const hiddenIds = getHiddenBillIds(userId);
+        return parsed.filter((b: any) => !hiddenIds.includes(b.id));
       } catch {
         return undefined;
       }
@@ -243,7 +256,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
   // Sync bills to localStorage whenever updated
   useEffect(() => {
-    if (billsQuery.data && Array.isArray(billsQuery.data) && billsQuery.data.length > 0) {
+    if (billsQuery.data && Array.isArray(billsQuery.data)) {
       try {
         localStorage.setItem('plates_cached_bills', JSON.stringify(billsQuery.data));
       } catch {}
@@ -352,6 +365,15 @@ export function DataProvider({ children }: { children: ReactNode }) {
     ]);
   };
 
+  const removeBillFromView = (billId: string) => {
+    if (!userId || !billId) return;
+    hideBillForUser(userId, billId);
+
+    // Instantly remove from TanStack Query cache and localStorage
+    setBills(prev => (prev || []).filter(b => b.id !== billId));
+    queryClient.invalidateQueries({ queryKey: ['bills', userId] });
+  };
+
   const bills = billsQuery.data || [];
   const friends = friendsQuery.data || [];
   const pendingFriendRequests = pendingFriendsQuery.data || [];
@@ -378,7 +400,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       fetchBills, 
       fetchFriends,
       fetchPendingFriends,
-      refreshAll
+      refreshAll,
+      removeBillFromView
     }}>
       {children}
     </DataContext.Provider>

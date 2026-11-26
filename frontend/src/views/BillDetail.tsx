@@ -40,7 +40,7 @@ const formatTime = (ts: any) => {
 };
 
 export function BillDetail({ onBack, billId, session }: BillDetailProps) {
-  const { bills } = useData();
+  const { bills, removeBillFromView } = useData();
   const cachedBill = bills.find((b: any) => b.id === billId);
 
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false);
@@ -343,15 +343,18 @@ export function BillDetail({ onBack, billId, session }: BillDetailProps) {
     try {
       await api.deleteBill(bill.id, userId);
 
-      // Dual-write Supabase cleanup for immediate realtime sync
+      // Dual-write Supabase cleanup for creator
       if (isCreator) {
         await Promise.allSettled([
           supabase.from('participants').delete().eq('bill_id', bill.id),
           supabase.from('bills').delete().eq('id', bill.id)
         ]);
-      } else {
-        await supabase.from('participants').delete().eq('bill_id', bill.id).eq('friend_id', userId);
       }
+      // Note: If participant, do NOT delete row from participants table!
+      // Doing so removes the contributor from the bill for the creator and other contributors.
+
+      // Instantly remove bill from this user's view, cache, and preferences
+      removeBillFromView(bill.id);
 
       setIsDeleteModalOpen(false);
       onBack();

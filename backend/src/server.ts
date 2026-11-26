@@ -492,15 +492,13 @@ app.delete('/api/bills/:id', async (req, res) => {
         });
       }
 
-      // Remove this participant's record from the settled bill
-      const { error: partErr } = await supabase
-        .from('participants')
-        .delete()
-        .eq('bill_id', id)
-        .eq('friend_id', effectiveUserId);
-      if (partErr) throw partErr;
-
-      return res.json({ message: 'Settled bill removed from your list', isCreator: false });
+      // Do NOT delete the participant record from the database!
+      // Deleting it would remove the contributor, their share, and payment history for the creator and others.
+      return res.json({ 
+        message: 'Settled bill removed from your list', 
+        isCreator: false, 
+        removedBillId: id 
+      });
     }
   } catch (err: any) {
     handleError(res, err);
