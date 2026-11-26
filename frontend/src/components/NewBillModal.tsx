@@ -1,5 +1,5 @@
 import { useRef, useState, useEffect } from 'react';
-import { X, Edit2, Search, CheckCircle2 } from 'lucide-react';
+import { X, Edit2, Search, CheckCircle2, AlertCircle } from 'lucide-react';
 import { api } from '../services/api';
 import { supabase } from '../lib/supabase';
 
@@ -13,6 +13,7 @@ interface NewBillModalProps {
 export function NewBillModal({ isOpen, onClose, onSuccess, session: propSession }: NewBillModalProps) {
   const [step, setStep] = useState(1);
   const [amount, setAmount] = useState('');
+  const [amountError, setAmountError] = useState<string | null>(null);
   const [billName, setBillName] = useState('');
   const [tag, setTag] = useState('Restaurant');
   const [selectedFriends, setSelectedFriends] = useState<any[]>([]);
@@ -93,6 +94,7 @@ export function NewBillModal({ isOpen, onClose, onSuccess, session: propSession 
   const handleClose = () => {
     setStep(1);
     setAmount('');
+    setAmountError(null);
     setBillName('');
     setTag('Restaurant');
     setSelectedFriends([]);
@@ -236,31 +238,47 @@ export function NewBillModal({ isOpen, onClose, onSuccess, session: propSession 
             </div>
 
             {/* Amount Input */}
-            <div className="flex justify-center items-center gap-2 mb-8 relative">
-              <div className="flex items-baseline">
-                <span className={`text-xl font-semibold mr-2 transition-colors ${amount ? 'text-black dark:text-white' : 'text-black/50 dark:text-zinc-500'}`}>LKR</span>
-                <input 
-                  ref={amountInputRef}
-                  type="text" 
-                  placeholder="0.00" 
-                  value={amount}
-                  inputMode="decimal"
-                  pattern="[0-9]*"
-                  onChange={(e) => {
-                    const val = e.target.value.replace(/[^0-9.]/g, '');
-                    if (val.split('.').length <= 2) {
-                      setAmount(val);
-                    }
-                  }}
-                  className="bg-transparent text-black dark:text-white placeholder:text-black/50 dark:placeholder:text-zinc-500 text-[32px] font-semibold w-[140px] outline-none text-center transition-colors"
-                />
+            <div className="flex flex-col items-center mb-6 relative">
+              <div className="flex justify-center items-center gap-2 w-full relative">
+                <div className={`flex items-baseline border-b-2 pb-0.5 transition-colors ${amountError ? 'border-red-500' : 'border-transparent'}`}>
+                  <span className={`text-xl font-semibold mr-2 transition-colors ${amountError ? 'text-red-500' : amount ? 'text-black dark:text-white' : 'text-black/50 dark:text-zinc-500'}`}>LKR</span>
+                  <input 
+                    ref={amountInputRef}
+                    type="text" 
+                    placeholder="0.00" 
+                    value={amount}
+                    inputMode="decimal"
+                    pattern="[0-9]*"
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (/[^0-9.]/.test(raw) || raw.split('.').length > 2) {
+                        setAmountError('Only numbers are allowed for the price');
+                      } else {
+                        setAmountError(null);
+                      }
+                      const val = raw.replace(/[^0-9.]/g, '');
+                      const parts = val.split('.');
+                      const cleaned = parts.length > 2 ? parts[0] + '.' + parts.slice(1).join('') : val;
+                      setAmount(cleaned);
+                    }}
+                    className={`bg-transparent placeholder:text-black/50 dark:placeholder:text-zinc-500 text-[32px] font-semibold w-[140px] outline-none text-center transition-colors ${amountError ? 'text-red-500 dark:text-red-400' : 'text-black dark:text-white'}`}
+                  />
+                </div>
+                <button 
+                  onClick={() => amountInputRef.current?.focus()}
+                  className="absolute right-4 top-1.5 p-1.5 rounded-full transition-colors cursor-pointer text-black/50 dark:text-zinc-500 hover:text-black dark:hover:text-white"
+                >
+                  <Edit2 size={16} />
+                </button>
               </div>
-              <button 
-                onClick={() => amountInputRef.current?.focus()}
-                className="absolute right-4 top-1.5 p-1.5 rounded-full transition-colors cursor-pointer text-black/50 dark:text-zinc-500 hover:text-black dark:hover:text-white"
-              >
-                <Edit2 size={16} />
-              </button>
+              <div className="min-h-[20px] mt-1 flex items-center justify-center">
+                {amountError && (
+                  <p className="text-red-500 dark:text-red-400 text-xs font-semibold flex items-center gap-1 animate-in fade-in duration-200">
+                    <AlertCircle size={13} />
+                    <span>{amountError}</span>
+                  </p>
+                )}
+              </div>
             </div>
 
             {/* Bill Name Input */}
