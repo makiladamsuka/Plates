@@ -101,7 +101,7 @@ export function Settings({ session, initialView = 'main', isDarkTheme = false, o
       });
 
       const unsettled = userBills.filter((b: any) => {
-        if (b.status === 'Settled') return false;
+        if (b.status === 'Settled' || b.status === 'Deleted') return false;
         const isCreator = b.creator_id === user.id;
         const parts = b.participants || [];
         if (isCreator) {

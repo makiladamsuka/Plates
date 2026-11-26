@@ -21,7 +21,7 @@ export interface DataContextType {
   fetchFriends: (uid?: string) => Promise<void>;
   fetchPendingFriends: (uid?: string) => Promise<void>;
   refreshAll: (uid?: string) => Promise<void>;
-  removeBillFromView: (billId: string) => void;
+  removeBillFromView: (billId: string, uid?: string) => void;
 }
 
 const DataContext = createContext<DataContextType | undefined>(undefined);
@@ -43,60 +43,60 @@ async function fetchBillsFromSource(uid: string): Promise<any[]> {
   try {
     const data = await api.getBills(uid);
     if (data && Array.isArray(data)) {
-      return data.filter((b: any) => !hiddenIds.includes(b.id));
+      return data.filter((b: any) => b.status !== 'Deleted' && !hiddenIds.includes(b.id));
     }
   } catch (e) {
     console.warn('API getBills failed, falling back to direct Supabase:', e);
   }
 
   // Fallback to direct Supabase query
-  try {
-    const { data: rawBills, error } = await supabase
-      .from('bills')
-      .select('*, participants(*)');
+  const { data: rawBills, error } = await supabase
+    .from('bills')
+    .select('*, participants(*)');
 
-    if (error || !rawBills) return [];
-
-    const myBills = rawBills.filter((b: any) => {
-      const isCreator = b.creator_id === uid;
-      const isParticipant = (b.participants || []).some((p: any) => p.friend_id === uid || p.friendId === uid);
-      return (isCreator || isParticipant) && !hiddenIds.includes(b.id);
-    });
-
-    const allFriendIds = new Set<string>();
-    myBills.forEach((b: any) => {
-      if (b.creator_id) allFriendIds.add(b.creator_id);
-      (b.participants || []).forEach((p: any) => {
-        if (p.friend_id) allFriendIds.add(p.friend_id);
-      });
-    });
-
-    let profilesMap: Record<string, any> = {};
-    if (allFriendIds.size > 0) {
-      const { data: profiles } = await supabase
-        .from('profiles')
-        .select('id, full_name, avatar_url, username')
-        .in('id', Array.from(allFriendIds));
-
-      (profiles || []).forEach((prof: any) => {
-        profilesMap[prof.id] = prof;
-      });
-    }
-
-    return myBills.map((b: any) => ({
-      ...b,
-      participants: (b.participants || []).map((p: any) => ({
-        ...p,
-        profile: profilesMap[p.friend_id] || null,
-        full_name: profilesMap[p.friend_id]?.full_name || null,
-        avatar_url: profilesMap[p.friend_id]?.avatar_url || null,
-        username: profilesMap[p.friend_id]?.username || null
-      }))
-    }));
-  } catch (err) {
-    console.error('Error fetching bills via Supabase:', err);
-    return [];
+  if (error) {
+    console.error('Error fetching bills via Supabase:', error);
+    throw error;
   }
+  if (!rawBills) return [];
+
+  const myBills = rawBills.filter((b: any) => {
+    if (b.status === 'Deleted') return false;
+    const isCreator = b.creator_id === uid;
+    const isParticipant = (b.participants || []).some((p: any) => p.friend_id === uid || p.friendId === uid);
+    return (isCreator || isParticipant) && !hiddenIds.includes(b.id);
+  });
+
+  const allFriendIds = new Set<string>();
+  myBills.forEach((b: any) => {
+    if (b.creator_id) allFriendIds.add(b.creator_id);
+    (b.participants || []).forEach((p: any) => {
+      if (p.friend_id) allFriendIds.add(p.friend_id);
+    });
+  });
+
+  let profilesMap: Record<string, any> = {};
+  if (allFriendIds.size > 0) {
+    const { data: profiles } = await supabase
+      .from('profiles')
+      .select('id, full_name, avatar_url, username')
+      .in('id', Array.from(allFriendIds));
+
+    (profiles || []).forEach((prof: any) => {
+      profilesMap[prof.id] = prof;
+    });
+  }
+
+  return myBills.map((b: any) => ({
+    ...b,
+    participants: (b.participants || []).map((p: any) => ({
+      ...p,
+      profile: profilesMap[p.friend_id] || null,
+      full_name: profilesMap[p.friend_id]?.full_name || null,
+      avatar_url: profilesMap[p.friend_id]?.avatar_url || null,
+      username: profilesMap[p.friend_id]?.username || null
+    }))
+  }));
 }
 
 async function fetchFriendsFromSource(uid: string): Promise<any[]> {
@@ -172,11 +172,19 @@ async function fetchPendingFriendsFromSource(uid: string): Promise<any[]> {
 export function DataProvider({ children }: { children: ReactNode }) {
   const [userId, setUserId] = useState<string>(() => {
     try {
+      // Purge legacy un-namespaced cache keys that could retain ghost bills
+      localStorage.removeItem('plates_cached_bills');
+      localStorage.removeItem('plates_cached_friends');
+      localStorage.removeItem('plates_cached_pending_friends');
       return localStorage.getItem('plates_cached_uid') || '';
     } catch {
       return '';
     }
   });
+
+  const billsCacheKey = userId ? `plates_cached_bills_${userId}` : '';
+  const friendsCacheKey = userId ? `plates_cached_friends_${userId}` : '';
+  const pendingFriendsCacheKey = userId ? `plates_cached_pending_friends_${userId}` : '';
 
   // Track user session
   useEffect(() => {
@@ -184,6 +192,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       const uid = session?.user?.id || '';
       if (session?.user?.id && session.user.user_metadata?.hidden_bill_ids) {
         syncHiddenBillsFromUserMetadata(session.user.id, session.user.user_metadata.hidden_bill_ids);
+        queryClient.invalidateQueries({ queryKey: ['bills', session.user.id] });
       }
       if (uid && uid !== userId) {
         setUserId(uid);
@@ -198,17 +207,24 @@ export function DataProvider({ children }: { children: ReactNode }) {
         setUserId(session.user.id);
         if (session.user.user_metadata?.hidden_bill_ids) {
           syncHiddenBillsFromUserMetadata(session.user.id, session.user.user_metadata.hidden_bill_ids);
+          queryClient.invalidateQueries({ queryKey: ['bills', session.user.id] });
         }
         try {
           localStorage.setItem('plates_cached_uid', session.user.id);
         } catch {}
       } else if (event === 'SIGNED_OUT' && !session) {
+        const prevUid = userId;
         setUserId('');
         try {
           localStorage.removeItem('plates_cached_uid');
           localStorage.removeItem('plates_cached_bills');
           localStorage.removeItem('plates_cached_friends');
           localStorage.removeItem('plates_cached_pending_friends');
+          if (prevUid) {
+            localStorage.removeItem(`plates_cached_bills_${prevUid}`);
+            localStorage.removeItem(`plates_cached_friends_${prevUid}`);
+            localStorage.removeItem(`plates_cached_pending_friends_${prevUid}`);
+          }
         } catch {}
         queryClient.clear();
       }
@@ -217,7 +233,16 @@ export function DataProvider({ children }: { children: ReactNode }) {
     // Real-time Postgres subscriptions to invalidate TanStack query cache automatically
     const channel = supabase
       .channel('realtime-data-sync')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'bills' }, () => {
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'bills' }, (payload: any) => {
+        if (payload?.eventType === 'DELETE' && payload?.old?.id && userId) {
+          queryClient.setQueryData(['bills', userId], (prev: any[] = []) => {
+            const next = (prev || []).filter((b: any) => b.id !== payload.old.id);
+            try {
+              localStorage.setItem(`plates_cached_bills_${userId}`, JSON.stringify(next));
+            } catch {}
+            return next;
+          });
+        }
         queryClient.invalidateQueries({ queryKey: ['bills'] });
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'participants' }, () => {
@@ -235,19 +260,21 @@ export function DataProvider({ children }: { children: ReactNode }) {
     };
   }, [userId]);
 
-  // 1. TanStack Query for Bills with Synchronous Cache Hydration
+  // 1. TanStack Query for Bills with Synchronous Cache Hydration (immediately marked stale via initialDataUpdatedAt: 0)
   const billsQuery = useQuery({
     queryKey: ['bills', userId],
     queryFn: () => fetchBillsFromSource(userId),
     enabled: !!userId,
+    initialDataUpdatedAt: 0,
     initialData: () => {
+      if (!billsCacheKey) return undefined;
       try {
-        const saved = localStorage.getItem('plates_cached_bills');
+        const saved = localStorage.getItem(billsCacheKey);
         if (!saved) return undefined;
         const parsed = JSON.parse(saved);
         if (!Array.isArray(parsed)) return undefined;
         const hiddenIds = getHiddenBillIds(userId);
-        return parsed.filter((b: any) => !hiddenIds.includes(b.id));
+        return parsed.filter((b: any) => b.status !== 'Deleted' && !hiddenIds.includes(b.id));
       } catch {
         return undefined;
       }
@@ -256,21 +283,23 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
   // Sync bills to localStorage whenever updated
   useEffect(() => {
-    if (billsQuery.data && Array.isArray(billsQuery.data)) {
+    if (billsCacheKey && billsQuery.data && Array.isArray(billsQuery.data)) {
       try {
-        localStorage.setItem('plates_cached_bills', JSON.stringify(billsQuery.data));
+        localStorage.setItem(billsCacheKey, JSON.stringify(billsQuery.data));
       } catch {}
     }
-  }, [billsQuery.data]);
+  }, [billsCacheKey, billsQuery.data]);
 
   // 2. TanStack Query for Friends
   const friendsQuery = useQuery({
     queryKey: ['friends', userId],
     queryFn: () => fetchFriendsFromSource(userId),
     enabled: !!userId,
+    initialDataUpdatedAt: 0,
     initialData: () => {
+      if (!friendsCacheKey) return undefined;
       try {
-        const saved = localStorage.getItem('plates_cached_friends');
+        const saved = localStorage.getItem(friendsCacheKey);
         return saved ? JSON.parse(saved) : undefined;
       } catch {
         return undefined;
@@ -279,21 +308,23 @@ export function DataProvider({ children }: { children: ReactNode }) {
   });
 
   useEffect(() => {
-    if (friendsQuery.data && Array.isArray(friendsQuery.data)) {
+    if (friendsCacheKey && friendsQuery.data && Array.isArray(friendsQuery.data)) {
       try {
-        localStorage.setItem('plates_cached_friends', JSON.stringify(friendsQuery.data));
+        localStorage.setItem(friendsCacheKey, JSON.stringify(friendsQuery.data));
       } catch {}
     }
-  }, [friendsQuery.data]);
+  }, [friendsCacheKey, friendsQuery.data]);
 
   // 3. TanStack Query for Pending Friends
   const pendingFriendsQuery = useQuery({
     queryKey: ['pendingFriends', userId],
     queryFn: () => fetchPendingFriendsFromSource(userId),
     enabled: !!userId,
+    initialDataUpdatedAt: 0,
     initialData: () => {
+      if (!pendingFriendsCacheKey) return undefined;
       try {
-        const saved = localStorage.getItem('plates_cached_pending_friends');
+        const saved = localStorage.getItem(pendingFriendsCacheKey);
         return saved ? JSON.parse(saved) : undefined;
       } catch {
         return undefined;
@@ -302,20 +333,22 @@ export function DataProvider({ children }: { children: ReactNode }) {
   });
 
   useEffect(() => {
-    if (pendingFriendsQuery.data && Array.isArray(pendingFriendsQuery.data)) {
+    if (pendingFriendsCacheKey && pendingFriendsQuery.data && Array.isArray(pendingFriendsQuery.data)) {
       try {
-        localStorage.setItem('plates_cached_pending_friends', JSON.stringify(pendingFriendsQuery.data));
+        localStorage.setItem(pendingFriendsCacheKey, JSON.stringify(pendingFriendsQuery.data));
       } catch {}
     }
-  }, [pendingFriendsQuery.data]);
+  }, [pendingFriendsCacheKey, pendingFriendsQuery.data]);
 
   // Optimistic/Manual state setters updating TanStack Query cache directly
   const setBills: React.Dispatch<React.SetStateAction<any[]>> = (updater) => {
     queryClient.setQueryData(['bills', userId], (prev: any[] = []) => {
       const next = typeof updater === 'function' ? updater(prev) : updater;
-      try {
-        localStorage.setItem('plates_cached_bills', JSON.stringify(next));
-      } catch {}
+      if (billsCacheKey) {
+        try {
+          localStorage.setItem(billsCacheKey, JSON.stringify(next));
+        } catch {}
+      }
       return next;
     });
   };
@@ -323,9 +356,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const setFriends: React.Dispatch<React.SetStateAction<any[]>> = (updater) => {
     queryClient.setQueryData(['friends', userId], (prev: any[] = []) => {
       const next = typeof updater === 'function' ? updater(prev) : updater;
-      try {
-        localStorage.setItem('plates_cached_friends', JSON.stringify(next));
-      } catch {}
+      if (friendsCacheKey) {
+        try {
+          localStorage.setItem(friendsCacheKey, JSON.stringify(next));
+        } catch {}
+      }
       return next;
     });
   };
@@ -333,9 +368,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const setPendingFriendRequests: React.Dispatch<React.SetStateAction<any[]>> = (updater) => {
     queryClient.setQueryData(['pendingFriends', userId], (prev: any[] = []) => {
       const next = typeof updater === 'function' ? updater(prev) : updater;
-      try {
-        localStorage.setItem('plates_cached_pending_friends', JSON.stringify(next));
-      } catch {}
+      if (pendingFriendsCacheKey) {
+        try {
+          localStorage.setItem(pendingFriendsCacheKey, JSON.stringify(next));
+        } catch {}
+      }
       return next;
     });
   };
@@ -365,13 +402,19 @@ export function DataProvider({ children }: { children: ReactNode }) {
     ]);
   };
 
-  const removeBillFromView = (billId: string) => {
-    if (!userId || !billId) return;
-    hideBillForUser(userId, billId);
+  const removeBillFromView = (billId: string, overrideUid?: string) => {
+    const activeUid = overrideUid || userId;
+    if (!activeUid || !billId) return;
+    hideBillForUser(activeUid, billId);
 
     // Instantly remove from TanStack Query cache and localStorage
-    setBills(prev => (prev || []).filter(b => b.id !== billId));
-    queryClient.invalidateQueries({ queryKey: ['bills', userId] });
+    queryClient.setQueryData(['bills', activeUid], (prev: any[] = []) => {
+      const next = (prev || []).filter((b: any) => b.id !== billId);
+      try {
+        localStorage.setItem(`plates_cached_bills_${activeUid}`, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
   };
 
   const bills = billsQuery.data || [];

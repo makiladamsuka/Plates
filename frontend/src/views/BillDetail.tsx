@@ -40,7 +40,7 @@ const formatTime = (ts: any) => {
 };
 
 export function BillDetail({ onBack, billId, session }: BillDetailProps) {
-  const { bills, removeBillFromView } = useData();
+  const { bills, setBills, fetchBills, removeBillFromView } = useData();
   const cachedBill = bills.find((b: any) => b.id === billId);
 
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false);
@@ -82,8 +82,9 @@ export function BillDetail({ onBack, billId, session }: BillDetailProps) {
     }
   }, [cachedBill, bill]);
 
-  // Bill Deletion State
+  // Bill Deletion / Removal State
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
+  const [deleteMode, setDeleteMode] = useState<'remove_for_me' | 'delete_for_all'>('remove_for_me');
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteErrorMessage, setDeleteErrorMessage] = useState<string | null>(null);
 
@@ -99,6 +100,12 @@ export function BillDetail({ onBack, billId, session }: BillDetailProps) {
       try {
         const data = await api.getBill(billId);
         if (data && data.id) {
+          if (data.status === 'Deleted') {
+            setBills(prev => (prev || []).filter((b: any) => b.id !== billId));
+            setBill(null);
+            setLoading(false);
+            return;
+          }
           setBill(data);
           if (data?.creator_id) {
             const { data: creator } = await supabase
@@ -118,11 +125,18 @@ export function BillDetail({ onBack, billId, session }: BillDetailProps) {
       }
 
       // Direct Supabase query
-      const { data: rawBill } = await supabase
+      const { data: rawBill, error: rawErr } = await supabase
         .from('bills')
         .select('*, participants(*)')
         .eq('id', billId)
         .maybeSingle();
+
+      if (!rawErr && (!rawBill || rawBill.status === 'Deleted')) {
+        // Bill was deleted in database — evict stale cached copy immediately
+        setBills(prev => (prev || []).filter((b: any) => b.id !== billId));
+        setBill(null);
+        return;
+      }
 
       if (rawBill) {
         const allFriendIds = new Set<string>();
@@ -341,20 +355,51 @@ export function BillDetail({ onBack, billId, session }: BillDetailProps) {
     setIsDeleting(true);
     setDeleteErrorMessage(null);
     try {
-      await api.deleteBill(bill.id, userId);
-
-      // Dual-write Supabase cleanup for creator
-      if (isCreator) {
-        await Promise.allSettled([
-          supabase.from('participants').delete().eq('bill_id', bill.id),
-          supabase.from('bills').delete().eq('id', bill.id)
-        ]);
+      const activeUid = await getEffectiveUid();
+      if (!activeUid) {
+        throw new Error('You must be signed in to modify bills.');
       }
-      // Note: If participant, do NOT delete row from participants table!
-      // Doing so removes the contributor from the bill for the creator and other contributors.
 
-      // Instantly remove bill from this user's view, cache, and preferences
-      removeBillFromView(bill.id);
+      if (deleteMode === 'remove_for_me') {
+        // Hide bill ONLY from this user's bill section — NEVER delete contributors from participants!
+        if (!isFullySettled && !isMySharePaid) {
+          throw new Error('You can only remove a bill from your list once it is settled.');
+        }
+        removeBillFromView(bill.id, activeUid);
+        setIsDeleteModalOpen(false);
+        onBack();
+        return;
+      }
+
+      // Permanent deletion by creator (delete_for_all)
+      try {
+        await api.deleteBill(bill.id, activeUid);
+      } catch (apiErr: any) {
+        const msg = apiErr?.message || '';
+        if (msg.includes('not authorized') || msg.includes('Only the bill creator')) {
+          throw apiErr;
+        }
+        console.warn('API deleteBill notice, falling back to direct Supabase cleanup:', apiErr);
+      }
+
+      // Sequential Supabase cleanup: delete participants FIRST, then bill (avoids FK constraint failure)
+      await supabase.from('participants').delete().eq('bill_id', bill.id);
+      await supabase.from('bills').delete().eq('id', bill.id);
+
+      // Verify deletion; if RLS blocked hard DELETE, soft-delete via status = 'Deleted' for all sides
+      const { data: stillExists } = await supabase
+        .from('bills')
+        .select('id')
+        .eq('id', bill.id)
+        .maybeSingle();
+
+      if (stillExists) {
+        await supabase.from('bills').update({ status: 'Deleted' }).eq('id', bill.id);
+      }
+
+      // Instantly remove from this user's view & cache and revalidate
+      removeBillFromView(bill.id, activeUid);
+      fetchBills(activeUid);
 
       setIsDeleteModalOpen(false);
       onBack();
@@ -406,18 +451,35 @@ export function BillDetail({ onBack, billId, session }: BillDetailProps) {
 
                   {/* Animated Dropdown Menu Popup */}
                   {isMenuOpen && (
-                    <div className="absolute right-0 top-full mt-2 w-48 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-2xl shadow-2xl border border-black/10 dark:border-white/10 p-1.5 z-50 origin-top-right transition-all animate-in fade-in zoom-in-95">
-                      <button
-                        onClick={() => {
-                          setIsMenuOpen(false);
-                          setDeleteErrorMessage(null);
-                          setIsDeleteModalOpen(true);
-                        }}
-                        className="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 active:scale-[0.98] transition-all cursor-pointer text-left"
-                      >
-                        <Trash2 size={15} strokeWidth={2.2} />
-                        <span>{isCreator ? "Delete Bill" : "Remove Bill"}</span>
-                      </button>
+                    <div className="absolute right-0 top-full mt-2 w-52 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-2xl shadow-2xl border border-black/10 dark:border-white/10 p-1.5 z-50 origin-top-right transition-all animate-in fade-in zoom-in-95 flex flex-col gap-0.5">
+                      {isFullySettled && (
+                        <button
+                          onClick={() => {
+                            setIsMenuOpen(false);
+                            setDeleteErrorMessage(null);
+                            setDeleteMode('remove_for_me');
+                            setIsDeleteModalOpen(true);
+                          }}
+                          className="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-black/5 dark:hover:bg-white/10 active:scale-[0.98] transition-all cursor-pointer text-left"
+                        >
+                          <Trash2 size={15} strokeWidth={2.2} />
+                          <span>Remove from My Bills</span>
+                        </button>
+                      )}
+                      {isCreator && (
+                        <button
+                          onClick={() => {
+                            setIsMenuOpen(false);
+                            setDeleteErrorMessage(null);
+                            setDeleteMode('delete_for_all');
+                            setIsDeleteModalOpen(true);
+                          }}
+                          className="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 active:scale-[0.98] transition-all cursor-pointer text-left"
+                        >
+                          <Trash2 size={15} strokeWidth={2.2} />
+                          <span>{isFullySettled ? 'Delete for Everyone' : 'Delete Bill'}</span>
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -555,7 +617,7 @@ export function BillDetail({ onBack, billId, session }: BillDetailProps) {
             ? 'Error Deleting Bill'
             : isBlockedFromDeleting
             ? 'Cannot Delete Bill'
-            : isCreator
+            : deleteMode === 'delete_for_all'
             ? 'Delete Bill'
             : 'Remove Bill'
         }
@@ -564,11 +626,11 @@ export function BillDetail({ onBack, billId, session }: BillDetailProps) {
             ? deleteErrorMessage
             : isBlockedFromDeleting
             ? 'Only the bill creator can delete this bill while it is unsettled.'
-            : isCreator
+            : deleteMode === 'delete_for_all'
             ? 'Are you sure you want to permanently delete this bill? This will remove it for all participants.'
-            : 'Are you sure you want to remove this settled bill from your history?'
+            : 'Are you sure you want to remove this settled bill from your bill section? Other contributors and their records will remain intact.'
         }
-        confirmText={isCreator ? 'Delete' : 'Remove'}
+        confirmText={deleteMode === 'delete_for_all' ? 'Delete' : 'Remove'}
         isBlocked={isBlockedFromDeleting || !!deleteErrorMessage}
         blockedReason={
           deleteErrorMessage ||

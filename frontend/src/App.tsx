@@ -237,7 +237,7 @@ function App() {
                     .eq('id', p.bill_id)
                     .maybeSingle();
 
-                  if (billData && billData.id && billData.creator_id !== uid) {
+                  if (billData && billData.id && billData.status !== 'Deleted' && billData.creator_id !== uid) {
                     knownBillRequestIdsRef.current.add(p.bill_id);
                     playNotificationChime();
 
@@ -256,7 +256,8 @@ function App() {
           .from('bills')
           .select('*, participants(*)')
           .eq('creator_id', uid)
-          .neq('status', 'Settled');
+          .neq('status', 'Settled')
+          .neq('status', 'Deleted');
 
         if (creatorBills) {
           for (const b of creatorBills) {

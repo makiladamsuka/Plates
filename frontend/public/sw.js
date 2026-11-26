@@ -1,5 +1,5 @@
 // Service Worker for Plates PWA
-const CACHE_NAME = 'plates-cache-v1';
+const CACHE_NAME = 'plates-cache-v2';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();

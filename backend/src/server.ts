@@ -102,8 +102,8 @@ app.get('/api/bills', async (req, res) => {
       
     if (error) throw error;
 
-    // Filter bills where user is a participant if userId is provided
-    let filteredData = data || [];
+    // Filter bills where user is a participant if userId is provided (exclude soft-deleted bills)
+    let filteredData = (data || []).filter((bill: any) => bill.status !== 'Deleted');
     if (userId) {
       filteredData = filteredData.filter((bill: any) => 
         bill.creator_id === userId ||
@@ -447,15 +447,24 @@ app.delete('/api/bills/:id', async (req, res) => {
       return res.status(401).json({ error: 'User ID required' });
     }
 
+    const authHeader = req.headers.authorization;
+    const token = authHeader?.replace('Bearer ', '');
+    const supabaseUrl = process.env.SUPABASE_URL || 'https://rvxyaepqrvtmprfjhtld.supabase.co';
+    const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || 'sb_publishable_9h1vRM946kBiK5gBKZTUBQ_8DeObQYA';
+    const dbClient = (token && !process.env.SUPABASE_SERVICE_ROLE_KEY)
+      ? createClient(supabaseUrl, supabaseKey, { global: { headers: { Authorization: `Bearer ${token}` } } })
+      : supabase;
+
     // 1. Fetch the bill and its participants
-    const { data: bill, error: fetchErr } = await supabase
+    const { data: bill, error: fetchErr } = await dbClient
       .from('bills')
       .select('*, participants(*)')
       .eq('id', id)
-      .single();
+      .maybeSingle();
 
-    if (fetchErr || !bill) {
-      return res.status(404).json({ error: 'Bill not found' });
+    if (fetchErr) throw fetchErr;
+    if (!bill) {
+      return res.json({ message: 'Bill already deleted', removedBillId: id });
     }
 
     const isCreator = bill.creator_id === effectiveUserId;
@@ -466,20 +475,34 @@ app.delete('/api/bills/:id', async (req, res) => {
     }
 
     if (isCreator) {
-      // Bill owner / creator can delete without any problem
-      const { error: partErr } = await supabase
+      // Bill owner / creator can permanently delete sequentially (participants first, then bill)
+      const { error: partErr } = await dbClient
         .from('participants')
         .delete()
         .eq('bill_id', id);
-      if (partErr) throw partErr;
+      if (partErr) console.warn('Participant delete notice:', partErr);
 
-      const { error: billErr } = await supabase
+      const { error: billErr } = await dbClient
         .from('bills')
         .delete()
         .eq('id', id);
-      if (billErr) throw billErr;
+      if (billErr) console.warn('Bill delete notice:', billErr);
 
-      return res.json({ message: 'Bill deleted successfully', isCreator: true });
+      // Verify deletion; if RLS blocked hard DELETE, mark status as 'Deleted'
+      const { data: stillExists } = await dbClient
+        .from('bills')
+        .select('id')
+        .eq('id', id)
+        .maybeSingle();
+
+      if (stillExists) {
+        await dbClient
+          .from('bills')
+          .update({ status: 'Deleted' })
+          .eq('id', id);
+      }
+
+      return res.json({ message: 'Bill deleted successfully', isCreator: true, removedBillId: id });
     } else {
       // Non-creator participant: cannot delete unsettled bills
       const isSettled = bill.status === 'Settled';
@@ -660,7 +683,7 @@ app.delete('/api/friends', async (req, res) => {
 
     // Check for any unsettled shared bill or unpaid balance between them
     const unsettledBills = sharedBills.filter((b: any) => {
-      if (b.status === 'Settled') return false;
+      if (b.status === 'Settled' || b.status === 'Deleted') return false;
 
       const isUserCreator = b.creator_id === effectiveUserId;
       const isFriendCreator = b.creator_id === friendId;
@@ -740,7 +763,7 @@ app.delete('/api/account', async (req, res) => {
 
     // 2. Check for any unsettled bill or unpaid participant share
     const unsettledBills = userBills.filter((b: any) => {
-      if (b.status === 'Settled') return false;
+      if (b.status === 'Settled' || b.status === 'Deleted') return false;
 
       const isCreator = b.creator_id === effectiveUserId;
       const parts = b.participants || [];
