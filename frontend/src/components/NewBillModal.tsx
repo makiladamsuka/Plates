@@ -86,7 +86,7 @@ export function NewBillModal({ isOpen, onClose, onSuccess, session: propSession 
   const amountInputRef = useRef<HTMLInputElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
 
-  const parsedAmount = parseInt(amount) || 0;
+  const parsedAmount = parseFloat(amount) || 0;
 
   if (!isOpen) return null;
 
@@ -244,7 +244,14 @@ export function NewBillModal({ isOpen, onClose, onSuccess, session: propSession 
                   type="text" 
                   placeholder="0.00" 
                   value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
+                  inputMode="decimal"
+                  pattern="[0-9]*"
+                  onChange={(e) => {
+                    const val = e.target.value.replace(/[^0-9.]/g, '');
+                    if (val.split('.').length <= 2) {
+                      setAmount(val);
+                    }
+                  }}
                   className="bg-transparent text-black dark:text-white placeholder:text-black/50 dark:placeholder:text-zinc-500 text-[32px] font-semibold w-[140px] outline-none text-center transition-colors"
                 />
               </div>
@@ -306,7 +313,7 @@ export function NewBillModal({ isOpen, onClose, onSuccess, session: propSession 
             {/* Next Button */}
             <button 
               onClick={() => setStep(2)}
-              disabled={!amount || !billName}
+              disabled={!parsedAmount || !billName.trim()}
               className="w-full bg-[#1A1A1A] dark:bg-zinc-100 py-4 rounded-[30px] text-[#EDEDF1] dark:text-zinc-900 text-lg font-semibold mt-auto transition-transform active:scale-[0.98] disabled:opacity-50 cursor-pointer"
             >
               Next
@@ -515,10 +522,15 @@ export function NewBillModal({ isOpen, onClose, onSuccess, session: propSession 
                       {isEditingSplits ? (
                         <div className="flex items-center">
                           <input 
-                            type="number" 
+                            type="text"
+                            inputMode="decimal"
+                            pattern="[0-9]*"
                             value={customSplits[participant.id] !== undefined ? customSplits[participant.id] : participant.share.toFixed(2)}
                             onChange={(e) => {
-                              setCustomSplits(prev => ({...prev, [participant.id]: e.target.value}));
+                              const val = e.target.value.replace(/[^0-9.]/g, '');
+                              if (val.split('.').length <= 2) {
+                                setCustomSplits(prev => ({...prev, [participant.id]: val}));
+                              }
                             }}
                             className={`w-32 text-right bg-transparent border-b ${participant.isCustom ? 'border-black dark:border-white font-semibold' : 'border-black/20 dark:border-white/20'} outline-none text-[#1A1A1A] dark:text-white text-base no-spinners transition-colors`}
                             onFocus={(e) => e.target.select()}
