@@ -357,7 +357,7 @@ export function Settings({ session, initialView = 'main', isDarkTheme = false, o
       
       {/* Top Header Container */}
       <div className="px-6 pt-10 pb-4 h-[88px] flex justify-between items-center max-w-[480px] md:max-w-2xl mx-auto md:px-0">
-        <h1 className="text-black dark:text-zinc-100 text-4xl md:text-5xl font-bold font-display tracking-tight leading-none">Settings</h1>
+        <h1 className="text-black dark:text-zinc-100 text-5xl font-bold font-display tracking-tight leading-none">Settings</h1>
       </div>
       
       <div className="max-w-[480px] md:max-w-2xl mx-auto px-5 md:px-10">
