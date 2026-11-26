@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { ChevronLeft, Trash2, MoreVertical } from 'lucide-react';
 import { ConfirmTransferModal } from '../components/ConfirmTransferModal';
+import { IncomingBillModal } from '../components/IncomingBillModal';
 import { DeleteConfirmationModal } from '../components/DeleteConfirmationModal';
 import { api } from '../services/api';
 import { supabase } from '../lib/supabase';
@@ -44,6 +45,7 @@ export function BillDetail({ onBack, billId, session }: BillDetailProps) {
   const cachedBill = bills.find((b: any) => b.id === billId);
 
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false);
+  const [isAcceptModalOpen, setIsAcceptModalOpen] = useState(false);
   const [bill, setBill] = useState<any>(() => cachedBill || null);
   const [creatorName, setCreatorName] = useState<string>(() => {
     if (!cachedBill) return '';
@@ -224,6 +226,7 @@ export function BillDetail({ onBack, billId, session }: BillDetailProps) {
   const isCreator = bill.creator_id === userId;
   const myParticipant = (bill.participants || []).find((p: any) => p.friend_id === userId || p.friendId === userId);
   const myShare = myParticipant ? Number(myParticipant.share || 0) : 0;
+  const isAcceptedByMe = isCreator || myParticipant?.accepted === true;
   const isMySharePaid = isCreator || myParticipant?.paid === true;
   const isMyPaymentSent = myParticipant?.payment_sent === true && !myParticipant?.paid;
   const isFullySettled = bill.status === 'Settled';
@@ -240,7 +243,7 @@ export function BillDetail({ onBack, billId, session }: BillDetailProps) {
       const activeUid = await getEffectiveUid();
       if (!activeUid) return;
 
-      // Optimistic UI update
+      // Optimistic UI update (both local bill and global bills state)
       setBill((prev: any) => {
         if (!prev) return prev;
         return {
@@ -253,6 +256,18 @@ export function BillDetail({ onBack, billId, session }: BillDetailProps) {
         };
       });
 
+      setBills((prev: any[]) => (prev || []).map((b: any) => {
+        if (b.id !== bill.id) return b;
+        return {
+          ...b,
+          participants: (b.participants || []).map((p: any) =>
+            (p.friend_id === activeUid || p.friendId === activeUid)
+              ? { ...p, payment_sent: true, accepted: true, paid: false }
+              : p
+          )
+        };
+      }));
+
       // Dual-write: Direct Supabase + Backend API
       await Promise.allSettled([
         api.sendPayment(bill.id, activeUid),
@@ -264,6 +279,7 @@ export function BillDetail({ onBack, billId, session }: BillDetailProps) {
       ]);
 
       fetchBill();
+      fetchBills(activeUid);
     } catch (err) {
       console.error('Error sending payment:', err);
     }
@@ -271,7 +287,9 @@ export function BillDetail({ onBack, billId, session }: BillDetailProps) {
 
   const handleConfirmParticipant = async (friendId: string) => {
     try {
-      // Optimistic UI update
+      const activeUid = await getEffectiveUid();
+
+      // Optimistic UI update (local bill + global bills cache)
       setBill((prev: any) => {
         if (!prev) return prev;
         const updatedParts = (prev.participants || []).map((p: any) =>
@@ -286,6 +304,21 @@ export function BillDetail({ onBack, billId, session }: BillDetailProps) {
           participants: updatedParts
         };
       });
+
+      setBills((prev: any[]) => (prev || []).map((b: any) => {
+        if (b.id !== bill.id) return b;
+        const updatedParts = (b.participants || []).map((p: any) =>
+          (p.friend_id === friendId || p.friendId === friendId)
+            ? { ...p, paid: true, payment_sent: true }
+            : p
+        );
+        const allPaid = updatedParts.every((p: any) => p.paid === true);
+        return {
+          ...b,
+          status: allPaid ? 'Settled' : b.status,
+          participants: updatedParts
+        };
+      }));
 
       // Dual-write: Backend API + Direct Supabase
       await Promise.allSettled([
@@ -313,6 +346,7 @@ export function BillDetail({ onBack, billId, session }: BillDetailProps) {
       ]);
 
       fetchBill();
+      fetchBills(activeUid);
     } catch (err) {
       console.error('Error confirming participant payment:', err);
       fetchBill();
@@ -321,6 +355,8 @@ export function BillDetail({ onBack, billId, session }: BillDetailProps) {
 
   const handleDeclineParticipant = async (friendId: string) => {
     try {
+      const activeUid = await getEffectiveUid();
+
       setBill((prev: any) => {
         if (!prev) return prev;
         return {
@@ -333,6 +369,18 @@ export function BillDetail({ onBack, billId, session }: BillDetailProps) {
         };
       });
 
+      setBills((prev: any[]) => (prev || []).map((b: any) => {
+        if (b.id !== bill.id) return b;
+        return {
+          ...b,
+          participants: (b.participants || []).map((p: any) =>
+            (p.friend_id === friendId || p.friendId === friendId)
+              ? { ...p, payment_sent: false, paid: false }
+              : p
+          )
+        };
+      }));
+
       await Promise.allSettled([
         api.declinePayment(bill.id, friendId),
         supabase
@@ -343,6 +391,7 @@ export function BillDetail({ onBack, billId, session }: BillDetailProps) {
       ]);
 
       fetchBill();
+      fetchBills(activeUid);
     } catch (err) {
       console.error('Error declining participant payment:', err);
       fetchBill();
@@ -579,7 +628,15 @@ export function BillDetail({ onBack, billId, session }: BillDetailProps) {
       {/* Floating Action Bar - Only show if not paid and not settled */}
       {!isMySharePaid && !isFullySettled && (
         <div className="fixed bottom-[110px] md:bottom-10 left-0 w-full z-[55] flex justify-center px-4 pointer-events-none">
-          {isMyPaymentSent ? (
+          {!isAcceptedByMe ? (
+            <button 
+              onClick={() => setIsAcceptModalOpen(true)}
+              className="w-full max-w-[365px] h-[74px] bg-[#F5C744] hover:bg-[#ebd538] rounded-[50px] flex flex-col items-center justify-center pointer-events-auto shadow-lg active:scale-95 transition-transform cursor-pointer"
+            >
+              <span className="text-[#1A1A1A] text-[18px] font-bold">Accept Bill to Pay (LKR {myShare.toFixed(0)})</span>
+              <span className="text-[#1A1A1A]/70 text-[11px] font-medium">You must accept this bill before paying</span>
+            </button>
+          ) : isMyPaymentSent ? (
             <div className="w-full max-w-[365px] bg-[#1A1A1A] dark:bg-zinc-900 border border-transparent dark:border-white/10 text-[#EDEDF1] rounded-[50px] p-4 text-center pointer-events-auto shadow-lg flex flex-col items-center gap-0.5">
               <span className="text-base font-semibold text-[#F5C744]">✓ Payment Sent (LKR {myShare.toFixed(0)})</span>
               <span className="text-xs text-white/60">Waiting for {creatorName || 'creator'} to confirm receipt</span>
@@ -594,6 +651,18 @@ export function BillDetail({ onBack, billId, session }: BillDetailProps) {
           )}
         </div>
       )}
+
+      {/* Incoming Bill Modal (Slide to Accept before paying) */}
+      <IncomingBillModal
+        isOpen={isAcceptModalOpen}
+        onClose={() => setIsAcceptModalOpen(false)}
+        bill={bill}
+        userId={userId}
+        onSuccess={() => {
+          fetchBill();
+          fetchBills(userId);
+        }}
+      />
 
       {/* Slide to Confirm Transfer Modal */}
       <ConfirmTransferModal 

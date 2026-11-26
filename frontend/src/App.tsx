@@ -18,10 +18,12 @@ import { SetUsernameModal } from './components/SetUsernameModal';
 import { InstallAppBanner } from './components/InstallAppBanner';
 import { supabase } from './lib/supabase';
 import { api } from './services/api';
+import { useData } from './lib/DataContext';
 
 import { syncUserProfile } from './lib/profileSync';
 
 function App() {
+  const { fetchBills, fetchPendingFriends } = useData();
   const [currentTab, setCurrentTab] = useState('home');
   const [currentView, setCurrentView] = useState('list'); // 'list' or 'detail' within Bills tab
   const [selectedBillId, setSelectedBillId] = useState<string | null>(null);
@@ -481,6 +483,7 @@ function App() {
         onClose={() => setReviewingBill(null)}
         bill={reviewingBill}
         userId={session?.user?.id || ''}
+        onSuccess={() => fetchBills(session?.user?.id)}
       />
 
       <IncomingFriendRequestModal 
@@ -490,6 +493,7 @@ function App() {
           if (reviewingFriend && session?.user?.id) {
             try {
               await api.acceptFriend(reviewingFriend.id, session.user.id);
+              await fetchPendingFriends(session.user.id);
             } catch (e) {
               console.error(e);
             }
@@ -504,6 +508,7 @@ function App() {
                 .delete()
                 .eq('user_id', reviewingFriend.id)
                 .eq('friend_id', session.user.id);
+              await fetchPendingFriends(session.user.id);
             } catch (e) {
               console.error(e);
             }

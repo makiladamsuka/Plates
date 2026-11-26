@@ -81,9 +81,11 @@ export function Home({
     }));
 
     try {
-      await supabase.from('participants').update({ accepted: true, paid: false }).eq('bill_id', bill.id).eq('friend_id', uid);
-      await supabase.from('bills').update({ status: 'Pending' }).eq('id', bill.id);
-      api.acceptBill(bill.id, uid).catch(console.warn);
+      await Promise.allSettled([
+        api.acceptBill(bill.id, uid),
+        supabase.from('participants').update({ accepted: true, paid: false }).eq('bill_id', bill.id).eq('friend_id', uid),
+        supabase.from('bills').update({ status: 'Pending' }).eq('id', bill.id)
+      ]);
       fetchBills(uid);
     } catch (err) {
       console.error('Error accepting bill directly:', err);
@@ -109,7 +111,29 @@ export function Home({
     }));
 
     try {
-      await api.confirmPayment(billId, friendId);
+      await Promise.allSettled([
+        api.confirmPayment(billId, friendId),
+        (async () => {
+          await supabase
+            .from('participants')
+            .update({ paid: true, payment_sent: true, accepted: true })
+            .eq('bill_id', billId)
+            .eq('friend_id', friendId);
+
+          const { data: parts } = await supabase
+            .from('participants')
+            .select('paid')
+            .eq('bill_id', billId);
+
+          const allPaid = parts && parts.length > 0 && parts.every((p: any) => p.paid === true);
+          if (allPaid) {
+            await supabase
+              .from('bills')
+              .update({ status: 'Settled' })
+              .eq('id', billId);
+          }
+        })()
+      ]);
       fetchBills(uid);
     } catch (err) {
       console.error('Error confirming payment receipt:', err);
@@ -132,7 +156,14 @@ export function Home({
     }));
 
     try {
-      await api.declinePayment(billId, friendId);
+      await Promise.allSettled([
+        api.declinePayment(billId, friendId),
+        supabase
+          .from('participants')
+          .update({ payment_sent: false, paid: false })
+          .eq('bill_id', billId)
+          .eq('friend_id', friendId)
+      ]);
       fetchBills(uid);
     } catch (err) {
       console.error('Error declining payment receipt:', err);

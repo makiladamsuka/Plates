@@ -331,6 +331,18 @@ app.post('/api/bills/:id/send-payment', async (req, res) => {
   try {
     const { id } = req.params;
     const { friendId } = req.body;
+
+    // Ensure the participant has accepted the bill before allowing payment
+    const { data: partRow } = await supabase
+      .from('participants')
+      .select('accepted')
+      .eq('bill_id', id)
+      .eq('friend_id', friendId)
+      .maybeSingle();
+
+    if (partRow && partRow.accepted !== true) {
+      return res.status(400).json({ error: 'You must accept the bill before sending payment.' });
+    }
     
     const { data, error } = await supabase
       .from('participants')

@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { X, CreditCard } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { api } from '../services/api';
+import { useData } from '../lib/DataContext';
 import { ConfirmTransferModal } from './ConfirmTransferModal';
 
 interface IncomingBillModalProps {
@@ -49,7 +50,7 @@ function SlideToAccept({ onAccept, isSubmitting }: { onAccept: () => void; isSub
     const thumbWidth = 64;
     const maxX = trackRect.width - thumbWidth - 16;
 
-    if (slideProgress > maxX * 0.7) {
+    if (slideProgress > maxX * 0.4) {
       setSlideProgress(maxX);
       onAccept();
     } else {
@@ -97,8 +98,9 @@ export function IncomingBillModal({
   bill, 
   userId, 
   onSuccess,
-  readOnly = false
+  readOnly: _readOnly = false
 }: IncomingBillModalProps) {
+  const { setBills, fetchBills } = useData();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isConfirmTransferOpen, setIsConfirmTransferOpen] = useState(false);
   const [enrichedParticipants, setEnrichedParticipants] = useState<any[]>([]);
@@ -201,7 +203,7 @@ export function IncomingBillModal({
   const myShare = myParticipant ? Number(myParticipant.share || 0) : 0;
   const isCreator = bill.creator_id === effectiveUserId;
   const isAcceptedByMe = isCreator || (myParticipant ? myParticipant.accepted === true : false);
-  const isEffectiveReadOnly = readOnly || isAcceptedByMe;
+  const isEffectiveReadOnly = isAcceptedByMe;
   const isMySharePaid = isCreator || myParticipant?.paid === true;
   const isFullySettled = bill.status === 'Settled';
   const isMyPaymentSent = myParticipant?.payment_sent === true && !myParticipant?.paid;
@@ -219,21 +221,33 @@ export function IncomingBillModal({
       const activeUid = await getEffectiveUserId();
       if (!activeUid) throw new Error('User not authenticated');
 
-      // 1. Direct Supabase update for immediate DB write
-      await supabase
-        .from('participants')
-        .update({ accepted: true, paid: false })
-        .eq('bill_id', bill.id)
-        .eq('friend_id', activeUid);
+      // 1. Optimistically update global bills state immediately so "Waiting on You" clears right away
+      setBills(prev => (prev || []).map(b => {
+        if (b.id !== bill.id) return b;
+        return {
+          ...b,
+          status: 'Pending',
+          participants: (b.participants || []).map((p: any) =>
+            (p.friend_id === activeUid || p.friendId === activeUid) ? { ...p, accepted: true } : p
+          )
+        };
+      }));
 
-      await supabase
-        .from('bills')
-        .update({ status: 'Pending' })
-        .eq('id', bill.id);
+      // 2. Await both backend API (uses service role key) and direct Supabase update
+      await Promise.allSettled([
+        api.acceptBill(bill.id, activeUid),
+        supabase
+          .from('participants')
+          .update({ accepted: true, paid: false })
+          .eq('bill_id', bill.id)
+          .eq('friend_id', activeUid),
+        supabase
+          .from('bills')
+          .update({ status: 'Pending' })
+          .eq('id', bill.id)
+      ]);
 
-      // 2. Also notify backend API (in background, non-blocking)
-      api.acceptBill(bill.id, activeUid).catch(console.warn);
-
+      await fetchBills(activeUid);
       if (onSuccess) onSuccess();
       onClose();
     } catch (err: any) {
@@ -279,9 +293,28 @@ export function IncomingBillModal({
       const activeUid = await getEffectiveUserId();
       if (!activeUid) throw new Error('User not authenticated');
 
-      // Route through backend API (uses service role key, bypasses RLS)
-      await api.sendPayment(bill.id, activeUid);
+      setBills(prev => (prev || []).map(b => {
+        if (b.id !== bill.id) return b;
+        return {
+          ...b,
+          participants: (b.participants || []).map((p: any) =>
+            (p.friend_id === activeUid || p.friendId === activeUid)
+              ? { ...p, payment_sent: true, accepted: true, paid: false }
+              : p
+          )
+        };
+      }));
 
+      await Promise.allSettled([
+        api.sendPayment(bill.id, activeUid),
+        supabase
+          .from('participants')
+          .update({ payment_sent: true, accepted: true, paid: false })
+          .eq('bill_id', bill.id)
+          .eq('friend_id', activeUid)
+      ]);
+
+      await fetchBills(activeUid);
       if (onSuccess) onSuccess();
       setIsConfirmTransferOpen(false);
       onClose();
@@ -296,17 +329,56 @@ export function IncomingBillModal({
   const handleConfirmParticipantPayment = async (friendId: string) => {
     setIsSubmitting(true);
     try {
-      // Route through backend API (uses service role key, bypasses RLS)
-      await api.confirmPayment(bill.id, friendId);
+      const activeUid = await getEffectiveUserId();
 
-      // Local optimistic update
+      // 1. Local optimistic update
       setEnrichedParticipants(prev => prev.map(p => {
         if (p.friend_id === friendId || p.friendId === friendId) {
-          return { ...p, paid: true, payment_sent: false };
+          return { ...p, paid: true, payment_sent: true };
         }
         return p;
       }));
 
+      // 2. Global bills state optimistic update (removes "sent payment" card from Waiting on You immediately)
+      setBills(prev => (prev || []).map(b => {
+        if (b.id !== bill.id) return b;
+        const updatedParts = (b.participants || []).map((p: any) =>
+          (p.friend_id === friendId || p.friendId === friendId) ? { ...p, paid: true, payment_sent: true, accepted: true } : p
+        );
+        const allPaid = updatedParts.length > 0 && updatedParts.every((p: any) => p.paid === true || b.creator_id === (p.friend_id || p.friendId));
+        return {
+          ...b,
+          status: allPaid ? 'Settled' : b.status,
+          participants: updatedParts
+        };
+      }));
+
+      // 3. Dual-write: Backend API + Direct Supabase
+      await Promise.allSettled([
+        api.confirmPayment(bill.id, friendId),
+        (async () => {
+          await supabase
+            .from('participants')
+            .update({ paid: true, payment_sent: true, accepted: true })
+            .eq('bill_id', bill.id)
+            .eq('friend_id', friendId);
+
+          const { data: parts } = await supabase
+            .from('participants')
+            .select('paid')
+            .eq('bill_id', bill.id);
+
+          const allPaid = parts && parts.length > 0 && parts.every((p: any) => p.paid === true);
+          if (allPaid) {
+            await supabase
+              .from('bills')
+              .update({ status: 'Settled' })
+              .eq('id', bill.id);
+          }
+        })()
+      ]);
+
+      await fetchBills(activeUid);
       if (onSuccess) onSuccess();
     } catch (err: any) {
       console.error('Error confirming participant payment:', err);
@@ -319,17 +391,38 @@ export function IncomingBillModal({
   const handleDeclineParticipantPayment = async (friendId: string) => {
     setIsSubmitting(true);
     try {
-      // Route through backend API (uses service role key, bypasses RLS)
-      await api.declinePayment(bill.id, friendId);
+      const activeUid = await getEffectiveUserId();
 
-      // Local optimistic update
+      // 1. Local optimistic update
       setEnrichedParticipants(prev => prev.map(p => {
         if (p.friend_id === friendId || p.friendId === friendId) {
-          return { ...p, payment_sent: false };
+          return { ...p, payment_sent: false, paid: false };
         }
         return p;
       }));
 
+      // 2. Global bills state optimistic update
+      setBills(prev => (prev || []).map(b => {
+        if (b.id !== bill.id) return b;
+        return {
+          ...b,
+          participants: (b.participants || []).map((p: any) =>
+            (p.friend_id === friendId || p.friendId === friendId) ? { ...p, payment_sent: false, paid: false } : p
+          )
+        };
+      }));
+
+      // 3. Dual-write: Backend API + Direct Supabase
+      await Promise.allSettled([
+        api.declinePayment(bill.id, friendId),
+        supabase
+          .from('participants')
+          .update({ payment_sent: false, paid: false })
+          .eq('bill_id', bill.id)
+          .eq('friend_id', friendId)
+      ]);
+
+      await fetchBills(activeUid);
       if (onSuccess) onSuccess();
     } catch (err: any) {
       console.error('Error declining participant payment:', err);
