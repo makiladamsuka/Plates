@@ -4,6 +4,22 @@
 
 ---
 
+## 📸 Screenshots
+
+### Mobile Experience
+
+| Home Dashboard | Bills List | New Bill | Split Review | Friend Request |
+| :---: | :---: | :---: | :---: | :---: |
+| <img src="screenshots/home-mobile.png" alt="Home Dashboard (Mobile)" width="180" /> | <img src="screenshots/bills-list.png" alt="Bills List (Mobile)" width="180" /> | <img src="screenshots/new-bill-amount.png" alt="New Bill (Mobile)" width="180" /> | <img src="screenshots/new-bill-review.png" alt="Split Review (Mobile)" width="180" /> | <img src="screenshots/friend-request.png" alt="Incoming Friend Request (Mobile)" width="180" /> |
+
+### Desktop Experience
+
+| Home Dashboard | Incoming Bill Request |
+| :---: | :---: |
+| <img src="screenshots/home-desktop.png" alt="Home Dashboard (Desktop)" width="420" /> | <img src="screenshots/incoming-bill-desktop.png" alt="Incoming Bill Request (Desktop)" width="420" /> |
+
+---
+
 ## ✨ What Plates Does
 
 ### 🍽️ Bill Splitting
